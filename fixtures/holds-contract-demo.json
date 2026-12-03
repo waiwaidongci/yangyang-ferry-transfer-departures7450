@@ -1,0 +1,91 @@
+[
+  {
+    "action": "create-schedule",
+    "data": {"label": "留船演示"},
+    "expect": {"release": 1}
+  },
+  {
+    "action": "upload-schedule",
+    "data": {
+      "release": 1,
+      "sailings": [
+        {"boat": "W01", "origin": "West", "destination": "Pier", "departure": 430, "arrival": 460, "carrier": "Coastal"},
+        {"boat": "P21", "origin": "Pier", "destination": "Reef", "departure": 490, "arrival": 520, "carrier": "Harbor"},
+        {"boat": "P22", "origin": "Pier", "destination": "Reef", "departure": 540, "arrival": 570, "carrier": "Harbor"},
+        {"boat": "W19", "origin": "West", "destination": "Reef", "departure": 465, "arrival": 600, "carrier": "Coastal"}
+      ]
+    },
+    "expect": {"accepted": 4}
+  },
+  {
+    "action": "set-transfer-rule",
+    "data": {"port": "Pier", "minimum": 15, "carrier_extra": 5, "accessible_extra": 12, "dispersion": 8, "latest_departure": 520},
+    "expect": {"version": 1, "latest_departure": 520}
+  },
+  {
+    "action": "publish-schedule",
+    "data": {"release": 1},
+    "expect": {"sailings": 4}
+  },
+  {
+    "action": "ingest-notices",
+    "data": {"notices": [
+      {"boat": "W01", "sequence": 1, "state": "running", "departure_delay": 0, "arrival_delay": 35, "received": 412}
+    ]},
+    "expect": {"applied": 1}
+  },
+  {
+    "action": "find-journeys",
+    "data": {"origin": "West", "destination": "Reef", "now": 420},
+    "expect": {"keys": ["W19", "W01/P22", "W01/P21"]}
+  },
+  {
+    "action": "confirm-hold",
+    "data": {"now": 420, "origin": "West", "via": "Pier", "first": "W01", "second": "P21"},
+    "expect": {"created": true, "already_confirmed": false}
+  },
+  {
+    "action": "find-journeys",
+    "data": {"origin": "West", "destination": "Reef", "now": 420},
+    "expect": {"keys": ["W19", "W01/P22", "W01/P21"]}
+  },
+  {
+    "action": "departures",
+    "data": {"origin": "Pier", "now": 420, "window": 180},
+    "expect": {"blocked": []}
+  },
+  {
+    "action": "ingest-notices",
+    "data": {"notices": [
+      {"boat": "P21", "sequence": 1, "state": "cancelled", "received": 460}
+    ]},
+    "expect": {"applied": 1}
+  },
+  {
+    "action": "list-holds",
+    "data": {"status": "all"},
+    "expect": {"count": 1, "active_count": 0}
+  },
+  {
+    "action": "find-journeys",
+    "data": {"origin": "West", "destination": "Reef", "now": 420},
+    "expect": {"keys": ["W19", "W01/P22"], "suppressed": {"cancelled": 1}}
+  },
+  {
+    "action": "ingest-notices",
+    "data": {"notices": [
+      {"boat": "P21", "sequence": 2, "state": "restored", "received": 470}
+    ]},
+    "expect": {"applied": 1}
+  },
+  {
+    "action": "confirm-hold",
+    "data": {"now": 470, "origin": "West", "via": "Pier", "first": "W01", "second": "P21"},
+    "expect": {"created": true}
+  },
+  {
+    "action": "list-holds",
+    "data": {"status": "confirmed"},
+    "expect": {"count": 1}
+  }
+]

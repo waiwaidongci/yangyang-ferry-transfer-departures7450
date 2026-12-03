@@ -13,3 +13,8 @@ POST 请求使用 application/json 和固定 Content-Length，最多 256 KiB。�
 
 只有明确声明可重放的动作才使用 Idempotency-Key。业务读取始终重新读取状态或权限。
 审计接口只返回动作、时间和输入摘要。
+
+留船相关动作（`confirm-hold` 及其别名、`list-holds`、`hold-history`、
+`revoke-hold`、`set-hold-policy`、`hold-options`）的入参、响应与生命周期见
+[HOLD.md](HOLD.md)；它们与其他动作一样经 `/v1/actions/{action}` 暴露，
+`GET /v1/actions` 可列出全部动作名。

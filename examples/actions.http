@@ -16,3 +16,52 @@ Content-Type: application/json
   "destination": "Reef",
   "now": 415
 }
+
+### 留船：码头给出最晚开船时间（也可在 set-transfer-rule 中带 latest_departure）
+
+POST {{base}}/v1/actions/set-transfer-rule
+Content-Type: application/json
+
+{
+  "port": "Pier",
+  "minimum": 15,
+  "carrier_extra": 5,
+  "accessible_extra": 12,
+  "dispersion": 8,
+  "latest_departure": 520
+}
+
+###
+
+POST {{base}}/v1/actions/confirm-hold
+Content-Type: application/json
+Idempotency-Key: hold-P21-W01-420
+
+{
+  "now": 420,
+  "origin": "West",
+  "via": "Pier",
+  "first": "W01",
+  "second": "P21"
+}
+
+### 已确认留船后的离港查询（返回确认后的时刻）
+
+POST {{base}}/v1/actions/departures
+Content-Type: application/json
+
+{
+  "origin": "Pier",
+  "now": 420,
+  "window": 180
+}
+
+### 留船列表与撤班联动
+
+POST {{base}}/v1/actions/list-holds
+Content-Type: application/json
+
+{
+  "status": "all"
+}
+

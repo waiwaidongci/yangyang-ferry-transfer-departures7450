@@ -13,11 +13,19 @@ DDL = (
         release INTEGER NOT NULL REFERENCES schedule(release),
         boat TEXT NOT NULL, departure_port TEXT NOT NULL, arrival_port TEXT NOT NULL,
         dep INTEGER NOT NULL, arr INTEGER NOT NULL, carrier TEXT NOT NULL,
+        latest_departure INTEGER,
         CHECK (dep >= 0 AND arr > dep), PRIMARY KEY(release,boat)
     )""",
     """CREATE INDEX IF NOT EXISTS sailing_departures
        ON sailing(release,departure_port,dep,arrival_port)""",
 )
+
+
+def migrate(db):
+    """Add the per-sailing dock latest-departure column to older databases."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sailing)")}
+    if "latest_departure" not in columns:
+        db.execute("ALTER TABLE sailing ADD COLUMN latest_departure INTEGER")
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,7 @@ class Sailing:
     dep: int
     arr: int
     carrier: str
+    latest_departure: int | None = None
 
     @classmethod
     def parse(cls, value):
@@ -40,10 +49,14 @@ class Sailing:
             raise ValueError("Sailing must connect two different ports")
         if arrival <= departure or arrival - departure > 24 * 60:
             raise ValueError("Sailing times must advance within one operating day")
-        return cls(boat, origin, destination, departure, arrival, carrier)
+        latest = value.get("latest_departure")
+        if latest is not None:
+            latest = minute(latest, limit=2879)
+        return cls(boat, origin, destination, departure, arrival, carrier, latest)
 
     def sql(self):
-        return (self.boat, self.departure_port, self.arrival_port, self.dep, self.arr, self.carrier)
+        return (self.boat, self.departure_port, self.arrival_port, self.dep, self.arr,
+                self.carrier)
 
 
 def name(value):
@@ -92,12 +105,15 @@ def add_rows(db, release, rows):
             rejected.append({"row": index, "message": str(exc)})
         else:
             observed.add(row.boat)
-            accepted.append((release, *row.sql()))
+            accepted.append((release, row.boat, row.departure_port, row.arrival_port,
+                             row.dep, row.arr, row.carrier, row.latest_departure))
     db.executemany(
-        """INSERT INTO sailing VALUES(?,?,?,?,?,?,?)
+        """INSERT INTO sailing
+               (release,boat,departure_port,arrival_port,dep,arr,carrier,latest_departure)
+           VALUES(?,?,?,?,?,?,?,?)
            ON CONFLICT(release,boat) DO UPDATE SET departure_port=excluded.departure_port,
                arrival_port=excluded.arrival_port, dep=excluded.dep, arr=excluded.arr,
-               carrier=excluded.carrier""",
+               carrier=excluded.carrier, latest_departure=excluded.latest_departure""",
         accepted,
     )
     return {"release": release, "accepted": len(accepted), "rejected": rejected}
@@ -123,9 +139,10 @@ def publish(db, release, base):
 
 def departures(db, release, port, start, end):
     return [
-        Sailing(boat, origin, destination, departure, arrival, carrier)
-        for boat, origin, destination, departure, arrival, carrier in db.execute(
-            """SELECT boat,departure_port,arrival_port,dep,arr,carrier FROM sailing
+        Sailing(boat, origin, destination, departure, arrival, carrier, latest)
+        for boat, origin, destination, departure, arrival, carrier, latest in db.execute(
+            """SELECT boat,departure_port,arrival_port,dep,arr,carrier,latest_departure
+               FROM sailing
                WHERE release=? AND departure_port=? AND dep BETWEEN ? AND ?
                ORDER BY dep,boat""",
             (release, port, start, end),
@@ -148,9 +165,9 @@ def corridors(db, release):
 def release_manifest(db, release):
     require_stage(db, release)
     rows = db.execute(
-        """SELECT boat,departure_port,arrival_port,dep,arr,carrier
+        """SELECT boat,departure_port,arrival_port,dep,arr,carrier,latest_departure
            FROM sailing WHERE release=? ORDER BY boat""",
         (release,),
     )
-    return {boat: (origin, destination, dep, arr, carrier)
-            for boat, origin, destination, dep, arr, carrier in rows}
+    return {boat: (origin, destination, dep, arr, carrier, latest)
+            for boat, origin, destination, dep, arr, carrier, latest in rows}

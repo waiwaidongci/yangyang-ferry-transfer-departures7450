@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import dataclass
 from math import isfinite
 
-from . import notices, timetable, transfers
+from . import holds, notices, timetable, transfers
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,8 @@ class Query:
     max_age: int
     maximum_risk: float
     limit: int
+    hold_cap: int | None = None
+    downstream: tuple = ()
 
     @classmethod
     def parse(cls, data):
@@ -38,7 +40,13 @@ class Query:
         limit = data.get("limit", 10)
         if type(limit) is not int or not 1 <= limit <= 40:
             raise ValueError("Limit must be between 1 and 40")
-        return cls(origin, destination, now, horizon, accessible, max_age, maximum_risk, limit)
+        hold_cap = data.get("latest_departure")
+        if hold_cap is not None:
+            hold_cap = timetable.minute(hold_cap, limit=2879)
+        downstream = holds.parse_downstream(
+            data.get("confirmed_next", data.get("next")))
+        return cls(origin, destination, now, horizon, accessible, max_age, maximum_risk,
+                   limit, hold_cap, downstream)
 
 
 def leg_result(value):
@@ -48,17 +56,21 @@ def leg_result(value):
             "timing_reasons": list(value.reasons)}
 
 
-def itinerary(first, second=None, connection=None):
+def itinerary(first, second=None, connection=None, hold=None):
     legs = [leg_result(first)]
     if second:
         legs.append(leg_result(second))
     final = second or first
-    return {
+    row = {
         "key": "/".join(row["sailing"] for row in legs), "legs": legs,
         "departure": first.dep, "arrival": final.arr,
         "cost": transfers.connection_cost(first.dep, final.arr, connection, 75),
         "transfer": connection.as_dict() if connection else None,
     }
+    if hold is not None:
+        row["held"] = True
+        row["hold"] = hold
+    return row
 
 
 class Recall:
@@ -69,9 +81,16 @@ class Recall:
         self.events = notices.snapshot(db)
         self.rejected = Counter()
         self.connections = {}
+        self.holds = holds.active_map(db)
 
-    def options(self, port, low, high):
-        key = (port, low, high)
+    def port_legs(self, port, low, high):
+        """Effective legs in the SQL fetch window, hold overlays applied.
+
+        The fetch extends 360 minutes before ``low`` so a connecting sailing
+        whose scheduled departure has already passed relative to a late first
+        leg can still be evaluated as a dock-authorized hold.
+        """
+        key = ("legs", port, low, high)
         if key not in self.connections:
             live = []
             for leg in timetable.departures(self.db, self.release, port, max(0, low - 360), high):
@@ -79,26 +98,78 @@ class Recall:
                                                       self.request.max_age)
                 if reason:
                     self.rejected[reason] += 1
-                elif low <= effective.dep <= high:
+                else:
+                    hold_row = self.holds.get(leg.boat)
+                    if hold_row is not None:
+                        effective = holds.apply_override(effective, hold_row)
                     live.append(effective)
             self.connections[key] = live
         return self.connections[key]
+
+    def options(self, port, low, high):
+        key = (port, low, high)
+        if key not in self.connections:
+            self.connections[key] = [
+                value for value in self.port_legs(port, low, high)
+                if low <= value.dep <= high
+            ]
+        return self.connections[key]
+
+    def _hold_candidate(self, first, second, rule):
+        """Build a held variant for a connection the normal window misses."""
+        port = first.leg.arrival_port
+        cap = holds.cap_for(self.db, port, second.leg, self.request.hold_cap)
+        plan, reason, _detail = holds.build_plan(
+            self.db, first, second, rule, self.request.accessible,
+            cap=cap, now=self.request.now, max_age=self.request.max_age,
+            refs=self.request.downstream)
+        if plan is None:
+            if reason in (holds.REASON_BEYOND_CAP, holds.REASON_DOWNSTREAM,
+                          "hold_ineligible", "insufficient_layover",
+                          "excessive_layover"):
+                self.rejected[reason] += 1
+            # No dock cap configured: holding is not authorized; stay silent so
+            # the established recall output is unchanged.
+            return None
+        if plan.connection.missed_risk > self.request.maximum_risk:
+            self.rejected["risk_ceiling"] += 1
+            return None
+        summary = holds.plan_summary(plan, "proposed")
+        return itinerary(first, plan.held_second, plan.connection, summary)
 
     def connect(self, first):
         port = first.leg.arrival_port
         rule = transfers.rule_for(self.db, port)
         end = min(self.request.now + self.request.horizon, first.arr + rule.maximum)
-        for second in self.options(port, first.arr, end):
+        for second in self.port_legs(port, first.arr, end):
             if second.leg.arrival_port != self.request.destination:
+                continue
+            hold_row = self.holds.get(second.leg.boat)
+            if second.dep < first.arr:
+                # Scheduled departure is before the late first arrival: the
+                # connection only exists if the dock can hold this feeder.
+                # A boat already under a confirmed hold keeps its confirmed
+                # times and never gets a competing proposal.
+                if hold_row is None:
+                    held = self._hold_candidate(first, second, rule)
+                    if held is not None:
+                        yield held
+                else:
+                    self.rejected["insufficient_layover"] += 1
                 continue
             connection, rejected = transfers.estimate(first, second, rule, self.request.accessible)
             if rejected:
                 self.rejected[rejected] += 1
+                if rejected == "insufficient_layover" and hold_row is None:
+                    held = self._hold_candidate(first, second, rule)
+                    if held is not None:
+                        yield held
                 continue
             if connection.missed_risk > self.request.maximum_risk:
                 self.rejected["risk_ceiling"] += 1
                 continue
-            yield itinerary(first, second, connection)
+            hold_info = holds.hold_dict(hold_row) if hold_row is not None else None
+            yield itinerary(first, second, connection, hold_info)
 
     def candidates(self):
         start = self.request.now

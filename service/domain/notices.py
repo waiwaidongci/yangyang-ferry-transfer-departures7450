@@ -69,7 +69,14 @@ def put(db, data):
     )
     db.execute("INSERT INTO notice_receipt VALUES(?,?,?,?)",
                (notice.boat, notice.sequence, notice.received, notice.state))
-    return {"accepted": True, "sequence": notice.sequence, "state": notice.state}
+    revoked_holds = 0
+    if notice.state == "cancelled":
+        # A cancellation only revokes holds on the cancelled boat itself;
+        # holds on every other sailing remain valid and the recall re-plans.
+        from . import holds
+        revoked_holds = holds.revoke_for_boat(db, notice.boat, reason="cancelled")["revoked"]
+    return {"accepted": True, "sequence": notice.sequence, "state": notice.state,
+            "revoked_holds": revoked_holds}
 
 
 @dataclass(frozen=True)

@@ -9,9 +9,17 @@ DDL = (
         port TEXT NOT NULL, version INTEGER NOT NULL, minimum INTEGER NOT NULL,
         accessible_extra INTEGER NOT NULL, carrier_extra INTEGER NOT NULL,
         maximum INTEGER NOT NULL, dispersion INTEGER NOT NULL,
+        latest_departure INTEGER,
         PRIMARY KEY(port,version)
     )""",
 )
+
+
+def migrate(db):
+    """Add the dock latest-departure column to databases created before holds."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(transfer_policy)")}
+    if "latest_departure" not in columns:
+        db.execute("ALTER TABLE transfer_policy ADD COLUMN latest_departure INTEGER")
 
 
 @dataclass(frozen=True)
@@ -23,6 +31,7 @@ class Rule:
     carrier_extra: int
     maximum: int
     dispersion: int
+    latest_departure: int | None = None
 
     @classmethod
     def parse(cls, data, version):
@@ -36,20 +45,30 @@ class Rule:
             raise ValueError("Dispersion must be positive")
         if maximum < minimum + accessible_extra + carrier_extra:
             raise ValueError("Maximum layover must accommodate the longest transfer")
-        return cls(port, version, minimum, accessible_extra, carrier_extra, maximum, dispersion)
+        latest = data.get("latest_departure", data.get("latest_departure_time"))
+        if latest is not None:
+            latest = minute(latest, limit=2879)
+        return cls(port, version, minimum, accessible_extra, carrier_extra, maximum,
+                   dispersion, latest)
 
     def minimum_for(self, accessible, same_carrier):
         return self.minimum + self.accessible_extra * accessible + self.carrier_extra * (not same_carrier)
 
     def record(self):
-        return self.port, self.version, self.minimum, self.accessible_extra, self.carrier_extra, self.maximum, self.dispersion
+        return (self.port, self.version, self.minimum, self.accessible_extra,
+                self.carrier_extra, self.maximum, self.dispersion, self.latest_departure)
 
 
 def rule_for(db, port):
     row = db.execute(
         "SELECT * FROM transfer_policy WHERE port=? ORDER BY version DESC LIMIT 1", (port,)
     ).fetchone()
-    return Rule(*tuple(row)) if row else Rule(port, 0, 18, 10, 5, 180, 12)
+    if row is None:
+        return Rule(port, 0, 18, 10, 5, 180, 12)
+    values = tuple(row)
+    if len(values) >= 8:
+        return Rule(*values[:7], latest_departure=values[7])
+    return Rule(*values[:7])
 
 
 def register(db, data):
@@ -59,7 +78,12 @@ def register(db, data):
     if type(expected) is not int or expected != current.version:
         raise ValueError("Connection rule changed since it was last read")
     candidate = Rule.parse(data, current.version + 1)
-    db.execute("INSERT INTO transfer_policy VALUES(?,?,?,?,?,?,?)", candidate.record())
+    db.execute(
+        """INSERT INTO transfer_policy
+           (port,version,minimum,accessible_extra,carrier_extra,maximum,dispersion,
+            latest_departure) VALUES(?,?,?,?,?,?,?,?)""",
+        candidate.record(),
+    )
     return candidate
 
 
@@ -103,7 +127,8 @@ def estimate(first, second, rule, accessible):
 def history(db, port):
     port = name(port)
     return [dict(row) for row in db.execute(
-        """SELECT version,minimum,accessible_extra,carrier_extra,maximum,dispersion
+        """SELECT version,minimum,accessible_extra,carrier_extra,maximum,dispersion,
+                  latest_departure
            FROM transfer_policy WHERE port=? ORDER BY version DESC""",
         (port,),
     )]
@@ -148,4 +173,5 @@ def policy_limits(rule):
         "cross_carrier": rule.minimum_for(False, False),
         "cross_carrier_accessible": rule.minimum_for(True, False),
         "maximum": rule.maximum,
+        "latest_departure": rule.latest_departure,
     }

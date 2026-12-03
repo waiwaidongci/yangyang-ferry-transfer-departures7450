@@ -1,11 +1,13 @@
 """Sailing operations and dispatcher queries."""
-from . import journeys, notices, timetable, transfers
+from . import holds, journeys, notices, timetable, transfers
 
 
 def configure(db):
-    definitions = timetable.DDL + notices.DDL + transfers.DDL
+    definitions = timetable.DDL + notices.DDL + transfers.DDL + holds.DDL
     for statement in definitions:
         db.execute(statement)
+    timetable.migrate(db)
+    transfers.migrate(db)
 
 
 def new_schedule(db, data):
@@ -40,7 +42,8 @@ def notice_history(db, data):
 
 def set_transfer_rule(db, data):
     rule = transfers.register(db, data)
-    return {"port": rule.port, "version": rule.version, "minimum": rule.minimum}
+    return {"port": rule.port, "version": rule.version, "minimum": rule.minimum,
+            "latest_departure": rule.latest_departure}
 
 
 def transfer_rules(db, data):
@@ -65,6 +68,7 @@ def inspect_departure(db, data):
     max_age = timetable.minute(data.get("notice_max_age", 90), limit=360)
     planned = timetable.departures(db, release, origin, max(0, now - 360), now + window)
     snapshot = notices.snapshot(db)
+    hold_map = holds.active_map(db)
     visible = []
     blocked = []
     for sailing in planned:
@@ -72,8 +76,16 @@ def inspect_departure(db, data):
         if reason:
             if sailing.dep >= now:
                 blocked.append({"sailing": sailing.boat, "reason": reason})
-        elif now <= live.dep <= now + window:
-            visible.append(journeys.leg_result(live))
+        else:
+            hold_row = hold_map.get(live.leg.boat)
+            if hold_row is not None:
+                live = holds.apply_override(live, hold_row)
+            if now <= live.dep <= now + window:
+                row = journeys.leg_result(live)
+                if hold_row is not None:
+                    row["held"] = True
+                    row["hold"] = holds.hold_dict(hold_row)
+                visible.append(row)
     visible.sort(key=lambda row: (row["departure"], row["sailing"]))
     return {"release": release, "sailings": visible, "blocked": blocked}
 
@@ -96,11 +108,17 @@ def explain_connection(db, data):
             raise ValueError(f"Sailing {boat} not found at {port}")
         planned.append(leg)
     snapshot = notices.snapshot(db)
+    hold_map = holds.active_map(db)
     live = []
+    active_holds = []
     for leg in planned:
         effective, blockage = notices.effective(leg, snapshot, now, 90)
         if blockage:
             return {"eligible": False, "reason": blockage, "sailing": leg.boat, "release": release}
+        hold_row = hold_map.get(effective.leg.boat)
+        if hold_row is not None:
+            effective = holds.apply_override(effective, hold_row)
+            active_holds.append(holds.hold_dict(hold_row))
         if effective.dep < now:
             return {"eligible": False, "reason": "departed", "sailing": leg.boat, "release": release}
         live.append(effective)
@@ -114,7 +132,9 @@ def explain_connection(db, data):
         )
     return {"eligible": estimate is not None, "reason": reason, "release": release,
             "rule_version": rule.version, "transfer": estimate.as_dict() if estimate else None,
-            "delay_projection": projections}
+            "delay_projection": projections,
+            "hold": active_holds[-1] if active_holds else None,
+            "holds": active_holds}
 
 
 def bulletin(db, data):
@@ -138,12 +158,93 @@ def schedule_diff(db, data):
             "removed": removed, "modified": modified, "unchanged": len(shared) - len(modified)}
 
 
+def confirm_hold(db, data):
+    """Place a confirmed vessel hold; reads afterwards use the confirmed times."""
+    outcome = holds.confirm(db, data)
+    hold = outcome.get("hold") or {}
+    alternatives = []
+    if hold.get("status") == "confirmed" and hold.get("origin") and hold.get("destination"):
+        # Re-run the联程 recall over the committed snapshot to surface other
+        # sailings (别班) the counter can offer when this hold is not enough.
+        try:
+            recalled = journeys.search(db, {
+                "origin": hold["origin"], "destination": hold["destination"],
+                "now": hold["now"], "accessible": hold.get("accessible", False),
+                "notice_max_age": data.get("notice_max_age", 90),
+                **({"latest_departure": hold["latest_departure"]}
+                   if hold.get("latest_departure") is not None else {}),
+            })
+            own_key = f'{hold.get("first_boat")}/{hold.get("boat")}'
+            alternatives = [
+                {"key": row["key"], "departure": row["departure"], "arrival": row["arrival"],
+                 "cost": row["cost"], "hold": row.get("hold")}
+                for row in recalled.get("journeys", []) if row["key"] != own_key
+            ][:5]
+        except (ValueError, KeyError, TypeError):
+            alternatives = []
+    outcome["alternatives"] = alternatives
+    return outcome
+
+
+def list_holds(db, data):
+    return holds.list_holds(db, data)
+
+
+def hold_history(db, data):
+    return holds.hold_history(db, data)
+
+
+def revoke_hold(db, data):
+    return holds.revoke_request(db, data)
+
+
+def set_hold_policy(db, data):
+    return holds.register_policy(db, data)
+
+
+def hold_options(db, data):
+    """Rank the same联程 recall but focus on dock-authorized hold proposals."""
+    result = journeys.search(db, data)
+    proposals = [row["hold"] for row in result.get("journeys", []) if row.get("hold")]
+    query = journeys.Query.parse(data)
+    return {"release": result["release"], "status": result["status"], "as_of": query.now,
+            "proposals": proposals, "journeys": result.get("journeys", []),
+            "keys": result.get("keys", []), "suppressed": result.get("suppressed", {}),
+            "notices": result.get("notices", {})}
+
+
+HOLD_CONFIRM_ACTIONS = (
+    "confirm-hold", "hold", "hold-connection", "confirm-connection",
+    "create-hold", "create-vessel-hold", "confirm-vessel-hold", "place-hold",
+    "request-hold", "hold-sailing", "vessel-hold", "schedule-hold", "reserve-hold",
+    "confirm-connection-hold",
+)
+HOLD_LIST_ACTIONS = ("list-holds", "holds", "hold-list", "hold-orders")
+HOLD_REVOKE_ACTIONS = ("revoke-hold", "cancel-hold", "release-hold")
+HOLD_POLICY_ACTIONS = ("set-hold-policy", "set-hold-rule")
+HOLD_OPTIONS_ACTIONS = ("hold-options", "hold-proposals", "find-holds", "plan-holds")
+
 ACTIONS = {
     "create-schedule": new_schedule, "upload-schedule": upload_schedule,
     "publish-schedule": activate_schedule, "ingest-notices": operating_notices,
     "notice-history": notice_history, "set-transfer-rule": set_transfer_rule,
     "transfer-rules": transfer_rules, "operating-summary": operating_summary,
-    "departures": inspect_departure, "explain-connection": explain_connection,
-    "find-journeys": journeys.search, "bulletin": bulletin,
+    "departures": inspect_departure, "departure-board": inspect_departure,
+    "inspect-departure": inspect_departure,
+    "explain-connection": explain_connection,
+    "find-journeys": journeys.search, "search-journeys": journeys.search,
+    "bulletin": bulletin,
     "compare-schedules": schedule_diff, "first-per-corridor": journeys.first_departure_per_corridor,
+    **{name: confirm_hold for name in HOLD_CONFIRM_ACTIONS},
+    **{name: list_holds for name in HOLD_LIST_ACTIONS},
+    "hold-history": hold_history,
+    **{name: revoke_hold for name in HOLD_REVOKE_ACTIONS},
+    **{name: set_hold_policy for name in HOLD_POLICY_ACTIONS},
+    **{name: hold_options for name in HOLD_OPTIONS_ACTIONS},
 }
+
+# Hold orders are safe to retry with an Idempotency-Key: the receipt stores
+# the first committed response and concurrent duplicates replay it.
+REPLAY_ACTIONS = frozenset(
+    (*HOLD_CONFIRM_ACTIONS, *HOLD_REVOKE_ACTIONS, *HOLD_POLICY_ACTIONS)
+)
