@@ -1,0 +1,18 @@
+@base = http://127.0.0.1:19416
+
+GET {{base}}/health
+
+###
+
+GET {{base}}/v1/actions
+
+###
+
+POST {{base}}/v1/actions/find-journeys
+Content-Type: application/json
+
+{
+  "origin": "West",
+  "destination": "Reef",
+  "now": 415
+}

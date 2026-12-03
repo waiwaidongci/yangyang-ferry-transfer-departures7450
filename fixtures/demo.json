@@ -1,0 +1,257 @@
+[
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415
+    },
+    "expect": {
+      "status": "schedule_unavailable"
+    }
+  },
+  {
+    "action": "create-schedule",
+    "data": {
+      "label": "Market Saturday"
+    },
+    "expect": {
+      "release": 1
+    }
+  },
+  {
+    "action": "upload-schedule",
+    "data": {
+      "release": 1,
+      "sailings": [
+        {
+          "boat": "W01",
+          "origin": "West",
+          "destination": "Pier",
+          "departure": 430,
+          "arrival": 460,
+          "carrier": "Coastal"
+        },
+        {
+          "boat": "P21",
+          "origin": "Pier",
+          "destination": "Reef",
+          "departure": 490,
+          "arrival": 520,
+          "carrier": "Harbor"
+        },
+        {
+          "boat": "W19",
+          "origin": "West",
+          "destination": "Reef",
+          "departure": 465,
+          "arrival": 600,
+          "carrier": "Coastal"
+        },
+        {
+          "boat": "bad",
+          "origin": "Reef",
+          "destination": "Reef",
+          "departure": 500,
+          "arrival": 490,
+          "carrier": "Harbor"
+        }
+      ]
+    },
+    "expect": {
+      "accepted": 3
+    }
+  },
+  {
+    "action": "set-transfer-rule",
+    "data": {
+      "port": "Pier",
+      "minimum": 15,
+      "carrier_extra": 5,
+      "accessible_extra": 12,
+      "dispersion": 8
+    },
+    "expect": {
+      "version": 1
+    }
+  },
+  {
+    "action": "publish-schedule",
+    "data": {
+      "release": 1
+    },
+    "expect": {
+      "sailings": 3
+    }
+  },
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415
+    },
+    "expect": {
+      "keys": [
+        "W01/P21",
+        "W19"
+      ]
+    }
+  },
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415,
+      "accessible": true
+    },
+    "expect": {
+      "keys": [
+        "W19"
+      ]
+    }
+  },
+  {
+    "action": "ingest-notices",
+    "data": {
+      "notices": [
+        {
+          "boat": "W01",
+          "sequence": 1,
+          "state": "running",
+          "departure_delay": 1,
+          "arrival_delay": 15,
+          "received": 412
+        }
+      ]
+    },
+    "expect": {
+      "applied": 1
+    }
+  },
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415
+    },
+    "expect": {
+      "keys": [
+        "W19"
+      ]
+    }
+  },
+  {
+    "action": "ingest-notices",
+    "data": {
+      "notices": [
+        {
+          "boat": "W01",
+          "sequence": 2,
+          "state": "restored",
+          "received": 413
+        },
+        {
+          "boat": "P21",
+          "sequence": 1,
+          "state": "cancelled",
+          "received": 414
+        },
+        {
+          "boat": "P21",
+          "sequence": 0,
+          "state": "running",
+          "received": 413
+        }
+      ]
+    },
+    "expect": {
+      "applied": 2
+    }
+  },
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415
+    },
+    "expect": {
+      "keys": [
+        "W19"
+      ],
+      "suppressed": {
+        "cancelled": 1
+      }
+    }
+  },
+  {
+    "action": "ingest-notices",
+    "data": {
+      "notices": [
+        {
+          "boat": "P21",
+          "sequence": 2,
+          "state": "restored",
+          "received": 415
+        }
+      ]
+    },
+    "expect": {
+      "applied": 1
+    }
+  },
+  {
+    "action": "find-journeys",
+    "data": {
+      "origin": "West",
+      "destination": "Reef",
+      "now": 415
+    },
+    "expect": {
+      "keys": [
+        "W01/P21",
+        "W19"
+      ],
+      "release": 1
+    }
+  },
+  {
+    "action": "explain-connection",
+    "data": {
+      "now": 415,
+      "origin": "West",
+      "via": "Pier",
+      "first": "W01",
+      "second": "P21",
+      "delay_samples": [
+        0,
+        11
+      ]
+    },
+    "expect": {
+      "eligible": true,
+      "rule_version": 1
+    }
+  },
+  {
+    "action": "bulletin",
+    "data": {
+      "now": 415,
+      "sailings": [
+        "W01",
+        "P21",
+        "unknown"
+      ]
+    },
+    "expect": {
+      "selected_sequences": {
+        "W01": 2,
+        "P21": 2,
+        "unknown": null
+      }
+    }
+  }
+]
